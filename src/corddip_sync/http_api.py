@@ -10,15 +10,16 @@ from urllib.parse import parse_qs, urlparse
 
 from corddip_sync.peel_accum.contracts import VersionMismatchError
 from corddip_sync.pipeline import CordDipPipeline
-from corddip_sync.roll_ledger.contracts import LedgerConflictError
+from corddip_sync.roll_ledger.contracts import LedgerConflictError, SegmentConflictError
 
 REGISTERED_ROUTES = (
     {"method": "GET", "path": "/healthz", "summary": "服务健康探针与账本连接检查"},
     {"method": "GET", "path": "/routes", "summary": "列出全部已注册的诊断 HTTP 接口"},
-    {"method": "POST", "path": "/v1/dip/ingest", "summary": "提交浸胶微批并执行归一化、归约、脱层风控与检查点落盘"},
+    {"method": "POST", "path": "/v1/dip/ingest", "summary": "提交浸胶微批（整批或带 segment_id 的班次分段）并执行归一化、归约、脱层风控与检查点落盘"},
     {"method": "POST", "path": "/v1/dip/reconcile", "summary": "执行五态批不变数值对拍与偏离度核算"},
     {"method": "POST", "path": "/v1/dip/retract", "summary": "登记迟到脱层卷批撤回并失效旧检查点"},
     {"method": "GET", "path": "/v1/dip/ledger/status", "summary": "查询规则版本、最新检查点与隔离卷状态"},
+    {"method": "GET", "path": "/v1/dip/session/status", "summary": "查询班次分段会话进度、坏读数标记与结算依据"},
 )
 
 
@@ -55,6 +56,12 @@ class CordDipHttpApp:
                 rv = int(query["rule_version"][0]) if "rule_version" in query else None
                 return HTTPStatus.OK, self.pipeline.ledger_status(rule_version=rv)
 
+            if verb == "GET" and path == "/v1/dip/session/status":
+                batch_id = str(query.get("batch_id", [""])[0]).strip()
+                if not batch_id:
+                    return HTTPStatus.BAD_REQUEST, {"error": "batch_id query parameter is required"}
+                return HTTPStatus.OK, self.pipeline.session_status(batch_id)
+
             if verb == "POST" and path == "/v1/dip/ingest":
                 payload = self._decode_json(body_bytes)
                 batch_id = str(payload.get("batch_id", "")).strip()
@@ -68,6 +75,29 @@ class CordDipHttpApp:
                     if payload.get("expected_lock_rev") is not None
                     else None
                 )
+                segment_id = payload.get("segment_id")
+                if segment_id is not None and str(segment_id).strip():
+                    result = self.pipeline.run_segment(
+                        batch_id=batch_id,
+                        segment_id=str(segment_id).strip(),
+                        raw_records=records,
+                        rule_version=rv,
+                        micro_batch_size=mb,
+                        expected_segments=(
+                            int(payload["expected_segments"])
+                            if payload.get("expected_segments") is not None
+                            else None
+                        ),
+                        expected_samples=(
+                            int(payload["expected_samples"])
+                            if payload.get("expected_samples") is not None
+                            else None
+                        ),
+                        final_segment=bool(payload.get("final_segment", False)),
+                        force_settle=bool(payload.get("force_settle", False)),
+                        expected_lock_rev=exp_lock,
+                    )
+                    return HTTPStatus.OK, result
                 result = self.pipeline.run_batch(
                     batch_id=batch_id,
                     raw_records=records,
@@ -97,6 +127,8 @@ class CordDipHttpApp:
             return HTTPStatus.NOT_FOUND, {"error": f"route not found: {verb} {path}"}
         except LedgerConflictError as exc:
             return HTTPStatus.CONFLICT, {"error": str(exc), "code": "LEDGER_CONFLICT"}
+        except SegmentConflictError as exc:
+            return HTTPStatus.CONFLICT, {"error": str(exc), "code": "SEGMENT_CONFLICT"}
         except (ValueError, KeyError, VersionMismatchError) as exc:
             return HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": "INVALID_REQUEST"}
 

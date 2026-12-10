@@ -17,6 +17,10 @@ class LedgerConflictError(RuntimeError):
         )
 
 
+class SegmentConflictError(ValueError):
+    """分段会话状态冲突：段号重放载荷不一致、规则版本漂移或批次已结算。"""
+
+
 @dataclass(frozen=True, slots=True)
 class DipRuleRevision:
     """浸胶工艺规则版本记录。"""
@@ -84,3 +88,42 @@ class AuditJournalRow:
     rule_version: int
     ref_key: str
     detail: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class BatchSessionState:
+    """班次分段上报会话的持久化进度状态。"""
+
+    batch_id: str
+    rule_version: int
+    status: str  # OPEN | SETTLED
+    expected_segments: int | None
+    expected_samples: int | None
+    received_segments: int
+    unique_valid_samples: int
+    invalid_terminal_samples: int
+    duplicate_samples: int
+    final_segment_seen: bool
+    settled_checkpoint_id: str | None
+    settle_reason: str | None
+    provisional: bool
+    updated_seq: int
+
+    @property
+    def accounted_samples(self) -> int:
+        """已落账的唯一有效读数与终结坏读数之和（结算完备度口径）。"""
+        return self.unique_valid_samples + self.invalid_terminal_samples
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentReceipt:
+    """单个上报分段的幂等回执与分类计数。"""
+
+    batch_id: str
+    segment_id: str
+    rule_version: int
+    payload_hash: str
+    accepted_records: int
+    duplicate_records: int
+    invalid_records: int
+    padding_records: int

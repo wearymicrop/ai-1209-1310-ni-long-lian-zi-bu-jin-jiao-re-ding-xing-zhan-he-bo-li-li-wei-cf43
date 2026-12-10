@@ -23,21 +23,28 @@ PYTHONPATH=src python3 -m corddip_sync.cli bench --items 120 --batches 8
 
 # 运行五态等价、大偏置稳定化与乐观锁冲突回滚重放
 PYTHONPATH=src python3 -m corddip_sync.cli fault-replay
+
+# 运行班次分段上报演练：乱序分段、同号复测、坏读数、中断续跑与整批对拍
+PYTHONPATH=src python3 -m corddip_sync.cli shift-settle
+
+# 运行分段模式与整批模式的时延、峰值内存对比评测
+PYTHONPATH=src python3 -m corddip_sync.cli shift-bench --items 240 --segments 6
 ```
 
 ## 系统模块与数据流
 
-项目按单向无环依赖划分为七个物理独立子包（`M6 -> M1 -> M2 -> M3 -> M4 -> M5 -> M7`）：
+项目按单向无环依赖划分为八个物理独立子包（`M6 -> M1 -> M2 -> M3 -> M4 -> M5 -> M7`，`M8 <- M1..M6`）：
 
 | 子包 | 职责 |
 |---|---|
-| `roll_ledger` | SQLite WAL 持久化规则版本表、参数检查点快照、批次幂等回执、隔离卷记录与审计日志 |
-| `fabric_intake` | 多烘箱采样微批接入、换卷接缝填充掩码剔除、未来时间窗截断与撤回卷过滤 |
+| `roll_ledger` | SQLite WAL 持久化规则版本表、参数检查点快照、批次幂等回执、隔离卷记录、分段会话进度与审计日志 |
+| `fabric_intake` | 多烘箱采样微批接入、换卷接缝填充掩码剔除、同号复测去重、坏读数终结标记、未来时间窗截断与撤回卷过滤 |
 | `latex_norm` | RFL 固含量、定型张力、烘箱温区与停留时间版本化平移缩放、大偏置稳定统计与零方差保护 |
 | `oven_reduce` | 多烘箱分片按规范键排序，基于定指数尾数对齐整数累加完成顺序无关梯度归约 |
 | `peel_accum` | 粘合剥离力模型微批梯度累积、确定性 L2 裁剪、规则代次绑定与失败脏缓冲清理 |
 | `delam_guard` | 脱层离群卷批稳健降权隔离、高强帘布品种保护与安全剥离力阈值放行裁决 |
 | `adhesion_audit` | 批前批后数值对账、五态等价对拍以及 O(N) 线性扩展性能基准 |
+| `shift_session` | 班次分段上报会话协调、整批共用训练核心、系统结算裁决与依据输出 |
 
 ## 诊断 HTTP 接口
 
@@ -45,10 +52,11 @@ PYTHONPATH=src python3 -m corddip_sync.cli fault-replay
 
 - `GET /healthz`：健康检查与当前激活规则版本。
 - `GET /routes`：列举已注册 HTTP 接口及说明。
-- `POST /v1/dip/ingest`：提交浸胶采样微批并落盘检查点（支持 `expected_lock_rev` 乐观锁与幂等重放）。
+- `POST /v1/dip/ingest`：提交浸胶采样微批并落盘检查点（支持 `expected_lock_rev` 乐观锁与幂等重放；携带 `segment_id` 即进入班次分段会话模式，支持 `expected_segments` / `expected_samples` / `final_segment` / `force_settle`，由系统裁决结算并返回依据）。
 - `POST /v1/dip/reconcile`：执行五态批不变等价校验并返回最大参数漂移量。
 - `POST /v1/dip/retract`：登记迟到脱层卷批撤回并使受影响旧检查点失效。
 - `GET /v1/dip/ledger/status`：查看当前规则版本、最新检查点与隔离卷明细。
+- `GET /v1/dip/session/status?batch_id=...`：查看班次分段会话进度、坏读数标记与结算依据。
 
 ## 文档索引
 
